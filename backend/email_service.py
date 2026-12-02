@@ -233,7 +233,21 @@ def send_invitation_email(
         from_email=from_email,
     )
 
+    # Render free instances commonly block outbound SMTP ports. Prefer the
+    # Brevo HTTPS API whenever an API key is configured; never silently fall
+    # back to SMTP on Render because that produces a misleading delivery
+    # failure after waiting for a network timeout.
     if api_key:
         return _send_with_brevo_api(payload, safe_recipient, invitation_code)
 
+    if os.getenv("RENDER", "").strip().lower() == "true":
+        logger.error(
+            "Brevo email is not configured for Render. Add BREVO_API_KEY "
+            "(the Brevo API key, not the SMTP key) and BREVO_FROM_EMAIL "
+            "(the verified sender address) to the backend environment."
+        )
+        return False
+
+    # SMTP remains available for local/self-hosted deployments that permit
+    # outbound SMTP. It is not the recommended transport on Render.
     return _send_with_smtp(message, safe_recipient)

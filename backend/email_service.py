@@ -25,7 +25,9 @@ def send_invitation_email(
 
     host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
     username = os.getenv("SMTP_USERNAME", "").strip()
-    password = os.getenv("SMTP_PASSWORD", "").strip()
+    # Google displays App Passwords in groups separated by spaces. Remove all
+    # whitespace so either the copied or manually-entered form authenticates.
+    password = "".join(os.getenv("SMTP_PASSWORD", "").split())
     from_email = (
         os.getenv("SMTP_FROM_EMAIL", "").strip()
         or username
@@ -134,7 +136,19 @@ NexaGraph AI Team
         )
         return True
 
-    except (smtplib.SMTPException, OSError, ssl.SSLError) as exc:
+    except smtplib.SMTPAuthenticationError:
+        logger.exception(
+            "Gmail SMTP authentication failed. Check SMTP_USERNAME and "
+            "SMTP_PASSWORD (use a Google App Password, not the normal "
+            "Gmail account password)."
+        )
+        return False
+    except smtplib.SMTPRecipientsRefused:
+        logger.exception(
+            "Gmail SMTP rejected the invitation recipient %s.", recipient_email
+        )
+        return False
+    except (smtplib.SMTPException, OSError, ssl.SSLError, TimeoutError) as exc:
         logger.exception(
             "SMTP invitation email failed for recipient %s via %s: %s",
             recipient_email,

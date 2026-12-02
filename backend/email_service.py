@@ -95,7 +95,7 @@ Regards,
 
 def _send_with_brevo_api(payload: dict, recipient_email: str, invitation_code: str) -> bool:
     """Use Brevo's HTTPS API; this is the preferred transport on Render."""
-    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    api_key = (os.getenv("BREVO_API_KEY", "").strip() or os.getenv("BREVO_APT_KEY", "").strip())
     if not api_key:
         return False
 
@@ -205,7 +205,7 @@ def send_invitation_email(
     so the HTTPS API is the recommended production transport there.
     """
     safe_recipient = (recipient_email or "").strip()
-    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    api_key = (os.getenv("BREVO_API_KEY", "").strip() or os.getenv("BREVO_APT_KEY", "").strip())
     from_email = (
         os.getenv("BREVO_FROM_EMAIL", "").strip()
         or os.getenv("SMTP_FROM_EMAIL", "").strip()

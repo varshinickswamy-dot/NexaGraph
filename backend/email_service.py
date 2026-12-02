@@ -1,9 +1,8 @@
 import logging
 import os
-import smtplib
-import ssl
-from email.message import EmailMessage
 from html import escape
+
+import resend
 
 
 logger = logging.getLogger(__name__)
@@ -17,48 +16,30 @@ def send_invitation_email(
     expires_at: str,
 ) -> bool:
     """
-    Send an organization invitation using the SMTP settings configured on Render.
+    Send an organization invitation through Resend's HTTPS API.
 
-    Supports Gmail SMTP with STARTTLS (port 587) and implicit TLS (port 465).
-    No third-party email API or purchased sending domain is required.
+    HTTPS works on Render where outbound SMTP ports may be unavailable.
+    Configure RESEND_API_KEY and RESEND_FROM_EMAIL in the Render service.
     """
 
-    host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
-    username = os.getenv("SMTP_USERNAME", "").strip()
-    # Google displays App Passwords in groups separated by spaces. Remove all
-    # whitespace so either the copied or manually-entered form authenticates.
-    password = "".join(os.getenv("SMTP_PASSWORD", "").split())
-    from_email = (
-        os.getenv("SMTP_FROM_EMAIL", "").strip()
-        or username
-    )
-    from_name = (
-        os.getenv("SMTP_FROM_NAME", "").strip()
-        or "NexaGraph AI"
-    )
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    from_email = os.getenv("RESEND_FROM_EMAIL", "onboarding@resend.dev").strip()
+    from_name = os.getenv("RESEND_FROM_NAME", "NexaGraph AI").strip()
 
-    try:
-        port = int(os.getenv("SMTP_PORT", "587").strip())
-    except (TypeError, ValueError):
-        logger.error("SMTP_PORT must be a valid integer.")
-        return False
-
-    if not all((host, username, password, from_email, recipient_email)):
+    if not all((api_key, from_email, recipient_email)):
         logger.error(
-            "SMTP configuration is incomplete. Required: SMTP_HOST, "
-            "SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM_EMAIL "
-            "(SMTP_FROM_EMAIL may fall back to SMTP_USERNAME)."
+            "Resend configuration is incomplete. Set RESEND_API_KEY and "
+            "RESEND_FROM_EMAIL in the backend environment."
         )
         return False
 
-    message = EmailMessage()
-    message["Subject"] = (
-        f"You're invited to join {organization_name} on NexaGraph AI"
-    )
-    message["From"] = f"{from_name} <{from_email}>"
-    message["To"] = recipient_email
+    code = escape(invitation_code)
+    organization = escape(organization_name)
+    role = escape(assigned_role)
+    expiry = escape(expires_at)
+    safe_from_name = escape(from_name)
 
-    message.set_content(f"""Hello,
+    text_body = f"""Hello,
 
 You have been invited to join {organization_name} on NexaGraph AI.
 
@@ -76,15 +57,9 @@ If you were not expecting this invitation, you can ignore this email.
 
 Regards,
 NexaGraph AI Team
-""")
+"""
 
-    code = escape(invitation_code)
-    organization = escape(organization_name)
-    role = escape(assigned_role)
-    expiry = escape(expires_at)
-    safe_from_name = escape(from_name)
-
-    message.add_alternative(f"""<!DOCTYPE html>
+    html_body = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8">
@@ -109,50 +84,30 @@ NexaGraph AI Team
   </div>
 </body>
 </html>
-""", subtype="html")
+"""
 
     try:
-        context = ssl.create_default_context()
-        timeout = 20
-
-        if port == 465:
-            with smtplib.SMTP_SSL(
-                host, port, context=context, timeout=timeout
-            ) as server:
-                server.login(username, password)
-                server.send_message(message)
-        else:
-            with smtplib.SMTP(host, port, timeout=timeout) as server:
-                server.ehlo()
-                server.starttls(context=context)
-                server.ehlo()
-                server.login(username, password)
-                server.send_message(message)
-
+        resend.api_key = api_key
+        response = resend.Emails.send(
+            {
+                "from": f"{from_name} <{from_email}>",
+                "to": [recipient_email],
+                "subject": f"You're invited to join {organization_name} on NexaGraph AI",
+                "text": text_body,
+                "html": html_body,
+            }
+        )
+        message_id = getattr(response, "id", None)
         logger.info(
-            "Invitation email sent successfully to %s via SMTP host %s.",
+            "Invitation email accepted by Resend for %s (message_id=%s).",
             recipient_email,
-            host,
+            message_id or "unavailable",
         )
         return True
 
-    except smtplib.SMTPAuthenticationError:
+    except Exception:
+        # Do not log the API key, invitation code, or provider request payload.
         logger.exception(
-            "Gmail SMTP authentication failed. Check SMTP_USERNAME and "
-            "SMTP_PASSWORD (use a Google App Password, not the normal "
-            "Gmail account password)."
-        )
-        return False
-    except smtplib.SMTPRecipientsRefused:
-        logger.exception(
-            "Gmail SMTP rejected the invitation recipient %s.", recipient_email
-        )
-        return False
-    except (smtplib.SMTPException, OSError, ssl.SSLError, TimeoutError) as exc:
-        logger.exception(
-            "SMTP invitation email failed for recipient %s via %s: %s",
-            recipient_email,
-            host,
-            exc,
+            "Resend invitation email failed for recipient %s.", recipient_email
         )
         return False

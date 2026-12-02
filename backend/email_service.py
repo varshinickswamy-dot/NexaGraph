@@ -1,5 +1,8 @@
 import logging
 import os
+import smtplib
+import ssl
+from email.message import EmailMessage
 from html import escape
 
 import httpx
@@ -10,37 +13,16 @@ logger = logging.getLogger(__name__)
 BREVO_EMAIL_API_URL = "https://api.brevo.com/v3/smtp/email"
 
 
-def send_invitation_email(
+def _build_invitation_content(
     recipient_email: str,
     invitation_code: str,
     organization_name: str,
     assigned_role: str,
     expires_at: str,
-) -> bool:
-    """
-    Send an organization invitation through Brevo's HTTPS transactional
-    email API. HTTPS is used intentionally because Render free instances
-    may block outbound SMTP ports.
-
-    Required backend environment variables:
-      BREVO_API_KEY
-      BREVO_FROM_EMAIL  (must be a verified sender in Brevo)
-    Optional:
-      BREVO_FROM_NAME   (defaults to NexaGraph AI)
-    """
-
-    api_key = os.getenv("BREVO_API_KEY", "").strip()
-    from_email = os.getenv("BREVO_FROM_EMAIL", "").strip()
-    from_name = os.getenv("BREVO_FROM_NAME", "NexaGraph AI").strip()
-    safe_recipient = (recipient_email or "").strip()
-
-    if not api_key or not from_email or not safe_recipient:
-        logger.error(
-            "Brevo email configuration incomplete: set BREVO_API_KEY and "
-            "BREVO_FROM_EMAIL; recipient must also be provided."
-        )
-        return False
-
+    from_name: str,
+    from_email: str,
+) -> tuple[dict, EmailMessage]:
+    """Build both Brevo API and SMTP representations of the same invitation."""
     code = escape(invitation_code)
     organization = escape(organization_name)
     role = escape(assigned_role)
@@ -64,7 +46,7 @@ to create your account.
 If you were not expecting this invitation, you can ignore this email.
 
 Regards,
-NexaGraph AI Team
+{from_name} Team
 """
 
     html_body = f"""<!DOCTYPE html>
@@ -95,15 +77,27 @@ NexaGraph AI Team
 """
 
     payload = {
-        "sender": {
-            "name": from_name,
-            "email": from_email,
-        },
-        "to": [{"email": safe_recipient}],
+        "sender": {"name": from_name, "email": from_email},
+        "to": [{"email": recipient_email}],
         "subject": f"You're invited to join {organization_name} on NexaGraph AI",
         "textContent": text_body,
         "htmlContent": html_body,
     }
+
+    message = EmailMessage()
+    message["Subject"] = payload["subject"]
+    message["From"] = f"{from_name} <{from_email}>"
+    message["To"] = recipient_email
+    message.set_content(text_body)
+    message.add_alternative(html_body, subtype="html")
+    return payload, message
+
+
+def _send_with_brevo_api(payload: dict, recipient_email: str, invitation_code: str) -> bool:
+    """Use Brevo's HTTPS API; this is the preferred transport on Render."""
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    if not api_key:
+        return False
 
     try:
         response = httpx.post(
@@ -116,40 +110,130 @@ NexaGraph AI Team
             json=payload,
             timeout=httpx.Timeout(20.0, connect=10.0),
         )
-
         if response.is_success:
             try:
                 response_data = response.json()
             except ValueError:
                 response_data = {}
-            message_id = response_data.get("messageId", "unavailable")
             logger.info(
                 "Brevo accepted invitation email for %s (message_id=%s).",
-                safe_recipient,
-                message_id,
+                recipient_email,
+                response_data.get("messageId", "unavailable"),
             )
             return True
 
-        # Bound and sanitize provider output. Never log API keys, invitation
-        # codes, authorization headers, or the complete request payload.
         error_text = response.text[:500].replace(invitation_code, "[redacted]")
         logger.error(
-            "Brevo rejected invitation email for %s (HTTP %s): %s",
-            safe_recipient,
+            "Brevo HTTPS API rejected invitation email for %s (HTTP %s): %s",
+            recipient_email,
             response.status_code,
             error_text,
         )
         return False
-
     except httpx.TimeoutException:
-        logger.exception(
-            "Brevo HTTPS request timed out while sending invitation to %s.",
-            safe_recipient,
-        )
+        logger.exception("Brevo HTTPS API timed out while sending to %s.", recipient_email)
         return False
     except httpx.HTTPError:
-        logger.exception(
-            "Brevo HTTPS request failed while sending invitation to %s.",
-            safe_recipient,
+        logger.exception("Brevo HTTPS API request failed while sending to %s.", recipient_email)
+        return False
+
+
+def _send_with_smtp(message: EmailMessage, recipient_email: str) -> bool:
+    """SMTP fallback for hosts that permit outbound SMTP connections."""
+    host = os.getenv("SMTP_HOST", "").strip()
+    username = os.getenv("SMTP_USERNAME", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "").strip()
+    port_text = os.getenv("SMTP_PORT", "587").strip()
+    encryption = os.getenv("SMTP_ENCRYPTION", "STARTTLS").strip().upper()
+
+    if not all((host, username, password)):
+        logger.error(
+            "Email is not configured: set BREVO_API_KEY for HTTPS delivery or "
+            "SMTP_HOST, SMTP_USERNAME and SMTP_PASSWORD for SMTP delivery."
         )
         return False
+
+    try:
+        port = int(port_text)
+        if encryption in {"STARTTLS", "TLS"}:
+            with smtplib.SMTP(host, port, timeout=20) as server:
+                server.ehlo()
+                server.starttls(context=ssl.create_default_context())
+                server.ehlo()
+                server.login(username, password)
+                server.send_message(message)
+        elif encryption == "SSL":
+            with smtplib.SMTP_SSL(
+                host, port, timeout=20, context=ssl.create_default_context()
+            ) as server:
+                server.login(username, password)
+                server.send_message(message)
+        else:
+            logger.error("Unsupported SMTP_ENCRYPTION value: %s", encryption)
+            return False
+
+        logger.info("SMTP server accepted invitation email for %s.", recipient_email)
+        return True
+    except (ValueError, OSError, smtplib.SMTPException):
+        # Exception text from SMTP libraries can contain server diagnostics;
+        # never log credentials, message bodies, or invitation codes.
+        logger.exception("SMTP delivery failed for invitation recipient %s.", recipient_email)
+        return False
+
+
+def send_invitation_email(
+    recipient_email: str,
+    invitation_code: str,
+    organization_name: str,
+    assigned_role: str,
+    expires_at: str,
+) -> bool:
+    """
+    Send an organization invitation using Brevo.
+
+    Preferred (Render-compatible HTTPS transport):
+      BREVO_API_KEY
+      BREVO_FROM_EMAIL
+      BREVO_FROM_NAME (optional)
+
+    SMTP fallback (only on hosts that allow outbound SMTP):
+      SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD,
+      SMTP_ENCRYPTION, SMTP_FROM_EMAIL, SMTP_FROM_NAME
+
+    When BREVO_API_KEY is present, HTTPS API delivery is used and SMTP is
+    not attempted. Render free instances commonly block outbound SMTP ports,
+    so the HTTPS API is the recommended production transport there.
+    """
+    safe_recipient = (recipient_email or "").strip()
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    from_email = (
+        os.getenv("BREVO_FROM_EMAIL", "").strip()
+        or os.getenv("SMTP_FROM_EMAIL", "").strip()
+    )
+    from_name = (
+        os.getenv("BREVO_FROM_NAME", "").strip()
+        or os.getenv("SMTP_FROM_NAME", "").strip()
+        or "Nexagraph-AI"
+    )
+
+    if not safe_recipient or not from_email:
+        logger.error(
+            "Email configuration incomplete: recipient and BREVO_FROM_EMAIL "
+            "(or SMTP_FROM_EMAIL) are required."
+        )
+        return False
+
+    payload, message = _build_invitation_content(
+        recipient_email=safe_recipient,
+        invitation_code=invitation_code,
+        organization_name=organization_name,
+        assigned_role=assigned_role,
+        expires_at=expires_at,
+        from_name=from_name,
+        from_email=from_email,
+    )
+
+    if api_key:
+        return _send_with_brevo_api(payload, safe_recipient, invitation_code)
+
+    return _send_with_smtp(message, safe_recipient)

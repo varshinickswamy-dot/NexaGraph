@@ -433,7 +433,7 @@ export default function TeamManagement() {
                   <>
                   <div className="invitation-email-status" role="status">
                     <span className={result.email_sent ? "email-delivery-sent" : "email-delivery-failed"}>
-                      {result.email_sent ? "Email accepted by Resend" : "Email not sent"}
+                      {result.email_sent ? "Email accepted by Brevo" : "Email not sent"}
                     </span>
                     <small>
                       {result.email_sent

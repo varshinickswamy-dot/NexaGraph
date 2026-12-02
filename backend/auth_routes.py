@@ -1064,7 +1064,7 @@ def create_organization_invitation(
             )
 
         # The database transaction has committed before attempting email delivery.
-        # If SMTP fails, keep the invitation valid for a later delivery retry.
+        # If email delivery fails, keep the invitation valid for a later delivery retry.
         email_sent = send_invitation_email(
             recipient_email=invitation_email,
             invitation_code=invitation_code,
@@ -1078,8 +1078,8 @@ def create_organization_invitation(
             "message": (
                 "Invitation created and the email was sent successfully."
                 if email_sent
-                else "Invitation created, but SMTP could not send the email. "
-                     "The invitation remains valid; check the SMTP settings and retry."
+                else "Invitation created, but the email provider could not send the email. "
+                     "The invitation remains valid; check the email provider settings and retry."
             ),
             "invitation_id": str(invitation_id),
             "organization_id": str(target_organization_id),

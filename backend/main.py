@@ -119,20 +119,41 @@ def ensure_fallback_graph():
 async def lifespan(app: FastAPI):
     global driver
 
+    driver = None
     if all([NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD]):
-        driver = GraphDatabase.driver(
-            NEO4J_URI,
-            auth=(NEO4J_USER, NEO4J_PASSWORD),
-        )
-        driver.verify_connectivity()
+        candidate_driver = None
+        try:
+            candidate_driver = GraphDatabase.driver(
+                NEO4J_URI,
+                auth=(NEO4J_USER, NEO4J_PASSWORD),
+            )
+            # Do not let a temporary Aura pause, DNS issue, or network timeout
+            # prevent FastAPI from binding the Render web-service port.
+            candidate_driver.verify_connectivity()
+            driver = candidate_driver
+            logger.info("Neo4j connectivity verified.")
+        except Exception:
+            logger.exception(
+                "Neo4j is unavailable during startup; starting API in fallback mode."
+            )
+            if candidate_driver is not None:
+                try:
+                    candidate_driver.close()
+                except Exception:
+                    logger.exception("Could not close failed Neo4j driver.")
+            ensure_fallback_graph()
     else:
-        driver = None
+        logger.warning(
+            "Neo4j environment is incomplete; starting API with fallback graph data."
+        )
         ensure_fallback_graph()
 
-    yield
-
-    if driver is not None:
-        driver.close()
+    try:
+        yield
+    finally:
+        if driver is not None:
+            driver.close()
+            driver = None
 
 
 app = FastAPI(title="NexaGraph AI", lifespan=lifespan)

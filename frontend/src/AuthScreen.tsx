@@ -14,10 +14,11 @@ type Props = {
   onAuthenticated: (token: string, user: AuthenticatedUser) => void;
 };
 
-const API_URL =
+const API_URL = (
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  "http://127.0.0.1:8000";
+  "http://127.0.0.1:8000"
+).trim().replace(/\\/+$/, "");
 
 type Mode = "login" | "register";
 type OrganizationMode = "create" | "join";
@@ -70,13 +71,33 @@ export default function AuthScreen({
           };
 
     try {
-      const response = await fetch(`${API_URL}${endpoint}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
+      // Render free services can take time to wake. Bound the request so the
+      // sign-in button never remains stuck in "Please wait..." indefinitely.
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+
+      let response: Response;
+      try {
+        response = await fetch(`${API_URL}${endpoint}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } catch (requestError) {
+        if (controller.signal.aborted) {
+          throw new Error(
+            "The NexaGraph API did not respond within 25 seconds. The backend may be waking up on Render. Please wait a minute and try again."
+          );
+        }
+        throw new Error(
+          `Cannot reach the NexaGraph API at ${API_URL}. Check the Render backend service and its URL, then try again.`
+        );
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
 
       const result = await response.json().catch(() => ({}));
 

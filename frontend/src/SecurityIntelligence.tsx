@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./SecurityIntelligence.css";
 import { authenticatedFetch } from "./api";
 
@@ -28,9 +28,9 @@ type Analysis = {
 const severityLevels = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 
 export default function SecurityIntelligence() {
-  const [organizationId, setOrganizationId] = useState(
-    () => localStorage.getItem("nexagraph-organization-id") || ""
-  );
+  const [organizationId, setOrganizationId] = useState("");
+  const [organizationRole, setOrganizationRole] = useState("");
+  const [organizationLoading, setOrganizationLoading] = useState(true);
 
   const [hours, setHours] = useState("24");
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -45,6 +45,36 @@ export default function SecurityIntelligence() {
   );
 
   const [incidentMessage, setIncidentMessage] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function loadAuthenticatedOrganization() {
+      try {
+        const response = await authenticatedFetch("/auth/me");
+        const payload = await response.json().catch(() => ({}));
+        const user = payload.user ?? payload;
+        if (!response.ok || !user.id || !user.email) {
+          throw new Error(payload.detail || "Your login session is invalid. Please sign in again.");
+        }
+        if (!user.organization_id) {
+          localStorage.removeItem("nexagraph-organization-id");
+          throw new Error("Your account is not linked to an organization.");
+        }
+        if (active) {
+          const id = String(user.organization_id);
+          setOrganizationId(id);
+          setOrganizationRole(String(user.role || "").toUpperCase());
+          localStorage.setItem("nexagraph-organization-id", id);
+        }
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : "Could not load your organization.");
+      } finally {
+        if (active) setOrganizationLoading(false);
+      }
+    }
+    void loadAuthenticatedOrganization();
+    return () => { active = false; };
+  }, []);
 
   // ==========================================
   // SECURITY INTELLIGENCE ANALYSIS
@@ -104,10 +134,13 @@ export default function SecurityIntelligence() {
 
   async function createIncidentFromFinding(finding: Finding) {
     if (!organizationId.trim()) {
-      setError("Organization ID is required.");
+      setError("Your account is not linked to an organization. Please sign in again.");
       return;
     }
-
+    if (!["SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"].includes(organizationRole)) {
+      setError("Your account does not have permission to create incidents. Ask an administrator for the Security Analyst or Organization Admin role.");
+      return;
+    }
     if (creatingIncident !== null) {
       return;
     }
@@ -180,19 +213,7 @@ export default function SecurityIntelligence() {
   // ORGANIZATION CONNECTION
   // ==========================================
 
-  function saveOrganization() {
-    if (!organizationId.trim()) {
-      setError("Please enter an organization UUID.");
-      return;
-    }
 
-    localStorage.setItem(
-      "nexagraph-organization-id",
-      organizationId.trim()
-    );
-
-    runAnalysis();
-  }
 
   // ==========================================
   // FILTER FINDINGS
@@ -245,7 +266,7 @@ export default function SecurityIntelligence() {
         <button
           className="si-primary"
           onClick={runAnalysis}
-          disabled={loading || !organizationId.trim()}
+          disabled={loading || organizationLoading || !organizationId.trim()}
         >
           {loading ? "Analyzing..." : "Run Analysis"}
         </button>
@@ -255,12 +276,11 @@ export default function SecurityIntelligence() {
 
       <div className="si-controls">
         <label>
-          Organization UUID
-
+          Organization (from signed-in account)
           <input
-            value={organizationId}
-            onChange={(e) => setOrganizationId(e.target.value)}
-            placeholder="Enter organization UUID"
+            value={organizationLoading ? "Loading organization..." : organizationId}
+            readOnly
+            placeholder="No organization assigned"
           />
         </label>
 
@@ -281,8 +301,8 @@ export default function SecurityIntelligence() {
           </select>
         </label>
 
-        <button onClick={saveOrganization}>
-          Connect
+        <button onClick={runAnalysis} disabled={organizationLoading || !organizationId.trim() || loading}>
+          {loading ? "Analyzing..." : "Run Analysis"}
         </button>
       </div>
 
@@ -539,7 +559,7 @@ export default function SecurityIntelligence() {
 
                             <button
                               className="si-primary"
-                              disabled={creatingIncident !== null}
+                              disabled={creatingIncident !== null || organizationLoading || !["SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"].includes(organizationRole)}
                               onClick={() =>
                                 createIncidentFromFinding(finding)
                               }
@@ -583,7 +603,7 @@ export default function SecurityIntelligence() {
 
       {!analysis && !loading && !error && (
         <div className="si-empty">
-          Connect an organization and run security analysis.
+          Your organization is loaded from your signed-in account. Run security analysis to inspect recorded events.
         </div>
       )}
 

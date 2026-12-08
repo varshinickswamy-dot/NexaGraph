@@ -12,7 +12,7 @@ import SecurityIntelligence from "./SecurityIntelligence";
 import TeamManagement from "./TeamManagement";
 const API_URL = import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  "http://127.0.0.1:8000";
+  "https://nexagraph-api.onrender.com";
 const AUTH_TOKEN_KEY = "nexagraph-access-token";
 import "./AuthScreen.css";
 import AuthScreen from "./AuthScreen";
@@ -170,7 +170,15 @@ function App() {
         const response = await fetch(`${API_URL}/auth/me`, { headers: { Authorization: `Bearer ${savedToken}` } });
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.id || !result.email) throw new Error("Session is invalid");
-        if (active) { setAccessToken(savedToken); setAuthUser(result as AuthUser); }
+        if (active) {
+          setAccessToken(savedToken);
+          setAuthUser(result as AuthUser);
+          if (result.organization_id) {
+            window.localStorage.setItem("nexagraph-organization-id", result.organization_id);
+          } else {
+            window.localStorage.removeItem("nexagraph-organization-id");
+          }
+        }
       } catch {
         window.localStorage.removeItem(AUTH_TOKEN_KEY);
         if (active) { setAccessToken(null); setAuthUser(null); }
@@ -182,6 +190,11 @@ function App() {
 
   function handleAuthenticated(token: string, user: AuthUser) {
     window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+    if (user.organization_id) {
+      window.localStorage.setItem("nexagraph-organization-id", user.organization_id);
+    } else {
+      window.localStorage.removeItem("nexagraph-organization-id");
+    }
     setAccessToken(token);
     setAuthUser(user);
   }
@@ -193,6 +206,7 @@ function App() {
     } catch (err) { console.warn("Logout request failed; clearing local session.", err); }
     finally {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.localStorage.removeItem("nexagraph-organization-id");
       setAccessToken(null); setAuthUser(null); setGraph(null); setSelectedNode(null);
       setAttackData(null); setSimulationResult(null); setLoading(true); setError("");
     }

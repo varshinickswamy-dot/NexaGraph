@@ -592,7 +592,10 @@ export default function IncidentManagement() {
                     >
                       Create your first incident
                     </button>
-                    {organizationRole === "ORG_ADMIN" && (
+                    {organizationRole === "ORG_ADMIN" &&
+                      !statusFilter &&
+                      !severityFilter &&
+                      !search.trim() && (
                       <button
                         type="button"
                         onClick={provisionDemoData}

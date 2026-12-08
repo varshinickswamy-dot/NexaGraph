@@ -128,6 +128,20 @@ def ensure_attack_graph_schema():
             ALTER TABLE assets_metadata
             ADD COLUMN IF NOT EXISTS compromised VARCHAR(3) NOT NULL DEFAULT 'No'
         """))
+        # Restore the intentional attack-surface state for existing seeded
+        # demo assets only. User-created assets have unrelated IDs and remain
+        # untouched.
+        connection.execute(text("""
+            UPDATE assets_metadata
+            SET exposed = 'Yes'
+            WHERE graph_asset_id LIKE '%-web-server-01'
+               OR graph_asset_id LIKE '%-firewall-01'
+        """))
+        connection.execute(text("""
+            UPDATE assets_metadata
+            SET compromised = 'Yes'
+            WHERE graph_asset_id LIKE '%-employee-laptop-01'
+        """))
 
 
 
@@ -387,16 +401,30 @@ def get_graph(current_user: dict = Depends(get_current_user)):
         # is never replaced.
         if organization_id:
             with engine.connect() as connection:
-                asset_count = connection.execute(
+                demo_event_count = connection.execute(
                     text("""
                         SELECT COUNT(*)
-                        FROM assets_metadata
+                        FROM security_events
                         WHERE organization_id = :org
+                          AND event_data->>'source' = 'NEXAGRAPH_DEMO'
+                    """),
+                    {"org": organization_id},
+                ).scalar_one()
+                vulnerability_mapping_count = connection.execute(
+                    text("""
+                        SELECT COUNT(*)
+                        FROM asset_vulnerabilities av
+                        JOIN assets_metadata am ON am.id = av.asset_id
+                        WHERE am.organization_id = :org
                     """),
                     {"org": organization_id},
                 ).scalar_one()
 
-            if int(asset_count or 0) == 0:
+            # A missing demo marker or missing vulnerability mappings means
+            # this tenant predates the complete demo catalogue. Re-running the
+            # provisioner is safe: IDs are deterministic and all inserts are
+            # conflict-safe; user-created records are retained.
+            if int(demo_event_count or 0) == 0 or int(vulnerability_mapping_count or 0) == 0:
                 with engine.begin() as connection:
                     tenant_admin = connection.execute(
                         text("""

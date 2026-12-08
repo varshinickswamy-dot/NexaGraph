@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from uuid import uuid4
 from pathlib import Path
 from backend.vulnerability_routes import router as vulnerability_router
 from backend.auth_routes import router as auth_router, get_current_user, require_roles
@@ -227,83 +228,105 @@ class ConnectionInput(BaseModel):
 
 def graph_data(organization_id: str | None = None):
     """
-    Retrieve the organization-aware network graph from Neo4j.
+    Return the tenant-scoped enterprise graph directly from PostgreSQL.
 
-    Only synchronized assets and valid, active network
-    relationships are included in attack-path analysis.
+    PostgreSQL is the source of truth. Neo4j remains an optional projection,
+    never a dependency for dashboard rendering or attack-path analysis.
     """
+    with engine.connect() as connection:
+        assets = connection.execute(
+            text("""
+                SELECT
+                    id,
+                    organization_id,
+                    graph_asset_id,
+                    asset_name,
+                    asset_type,
+                    ip_address::text AS ip,
+                    criticality,
+                    environment,
+                    exposed,
+                    compromised
+                FROM assets_metadata
+                WHERE (
+                    CAST(:organization_id AS UUID) IS NULL
+                    OR organization_id = CAST(:organization_id AS UUID)
+                )
+                ORDER BY organization_id, asset_name, id
+            """),
+            {"organization_id": organization_id},
+        ).mappings().all()
 
-    if driver is None:
-        ensure_fallback_graph()
+        relationships = connection.execute(
+            text("""
+                SELECT
+                    nr.id,
+                    nr.organization_id,
+                    nr.source_asset_id,
+                    nr.target_asset_id,
+                    nr.relationship_type,
+                    nr.protocol,
+                    nr.port,
+                    nr.direction,
+                    nr.status,
+                    source.graph_asset_id AS source_graph_id,
+                    target.graph_asset_id AS target_graph_id
+                FROM asset_network_relationships nr
+                JOIN assets_metadata source
+                  ON source.id = nr.source_asset_id
+                 AND source.organization_id = nr.organization_id
+                JOIN assets_metadata target
+                  ON target.id = nr.target_asset_id
+                 AND target.organization_id = nr.organization_id
+                WHERE (
+                    CAST(:organization_id AS UUID) IS NULL
+                    OR nr.organization_id = CAST(:organization_id AS UUID)
+                )
+                  AND nr.status = 'ACTIVE'
+                ORDER BY nr.created_at, nr.id
+            """),
+            {"organization_id": organization_id},
+        ).mappings().all()
 
-        visible_nodes = [
-            dict(node) for node in GRAPH_STATE["nodes"]
-            if organization_id is None
-            or str(node.get("organization_id")) == str(organization_id)
-        ]
-        visible_ids = {node["id"] for node in visible_nodes}
-        visible_edges = [
-            dict(edge) for edge in GRAPH_STATE["edges"]
-            if (organization_id is None or str(edge.get("organization_id")) == str(organization_id))
-            and edge.get("source") in visible_ids
-            and edge.get("target") in visible_ids
-        ]
-        return {"nodes": visible_nodes, "edges": visible_edges}
+    node_id_by_database_id = {}
+    nodes = []
+    for asset in assets:
+        org_id = str(asset["organization_id"])
+        graph_asset_id = str(asset["graph_asset_id"])
+        # Keep IDs compact inside a tenant; disambiguate only platform-wide views.
+        node_id = graph_asset_id if organization_id else f"{org_id}:{graph_asset_id}"
+        node_id_by_database_id[str(asset["id"])] = node_id
+        nodes.append({
+            "id": node_id,
+            "name": asset["asset_name"] or graph_asset_id,
+            "type": asset["asset_type"] or "Asset",
+            "ip": asset["ip"] or "",
+            "criticality": str(asset["criticality"] or "Medium").title(),
+            "exposed": asset["exposed"] or "No",
+            "compromised": asset["compromised"] or "No",
+            "environment": asset["environment"] or "Unknown",
+            "organization_id": org_id,
+        })
 
-    with driver.session() as session:
+    edges = []
+    for relationship in relationships:
+        source = node_id_by_database_id.get(str(relationship["source_asset_id"]))
+        target = node_id_by_database_id.get(str(relationship["target_asset_id"]))
+        if not source or not target:
+            continue
+        relationship_type = str(relationship["relationship_type"] or "CONNECTS_TO").upper()
+        edges.append({
+            "id": str(relationship["id"]),
+            "source": source,
+            "target": target,
+            "relationship": relationship_type,
+            "protocol": relationship["protocol"] or "TCP",
+            "port": relationship["port"],
+            "direction": relationship["direction"] or "OUTBOUND",
+            "organization_id": str(relationship["organization_id"]),
+        })
 
-        # Retrieve only organization-aware synchronized assets.
-        nodes_result = session.run("""
-            MATCH (a:Asset)
-            WHERE a.organization_id IS NOT NULL
-              AND ($organization_id IS NULL OR a.organization_id = $organization_id)
-
-            RETURN collect({
-                id: coalesce(a.graph_key, a.id),
-                graph_key: coalesce(a.graph_key, a.id),
-                organization_id: a.organization_id,
-                postgres_asset_id: a.postgres_asset_id,
-                graph_asset_id: a.graph_asset_id,
-                name: a.name,
-                type: a.type,
-                ip: a.ip,
-                criticality: coalesce(a.criticality, 'Medium'),
-                exposed: coalesce(a.exposed, 'No'),
-                compromised: coalesce(a.compromised, 'No'),
-                environment: a.environment,
-                operating_system: a.operating_system
-            }) AS nodes
-        """, organization_id=organization_id).single()
-
-        # Only active network-access relationships are traversable.
-        edges_result = session.run("""
-            MATCH (a:Asset)-[r]->(b:Asset)
-
-            WHERE a.organization_id IS NOT NULL
-              AND a.organization_id = b.organization_id
-              AND ($organization_id IS NULL OR a.organization_id = $organization_id)
-              AND type(r) IN [
-                  'CONNECTS_TO',
-                  'ALLOWS_TRAFFIC',
-                  'CONNECTS'
-              ]
-              AND coalesce(r.status, 'ACTIVE') = 'ACTIVE'
-
-            RETURN collect({
-                source: coalesce(a.graph_key, a.id),
-                target: coalesce(b.graph_key, b.id),
-                organization_id: a.organization_id,
-                relationship: type(r),
-                protocol: r.protocol,
-                port: r.port,
-                direction: r.direction
-            }) AS edges
-        """, organization_id=organization_id).single()
-
-        return {
-            "nodes": nodes_result["nodes"] if nodes_result else [],
-            "edges": edges_result["edges"] if edges_result else [],
-        }
+    return {"nodes": nodes, "edges": edges}
 
 
 @app.get("/")

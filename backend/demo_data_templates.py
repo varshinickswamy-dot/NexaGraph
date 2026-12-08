@@ -24,6 +24,7 @@ ASSETS = (
         "environment": "PRODUCTION",
         "criticality": "CRITICAL",
         "department": "infrastructure",
+        "exposed": "Yes",
     },
     {
         "key": "web-server-02",
@@ -84,6 +85,7 @@ ASSETS = (
         "environment": "PRODUCTION",
         "criticality": "CRITICAL",
         "department": "security",
+        "exposed": "Yes",
     },
     {
         "key": "load-balancer",
@@ -114,6 +116,7 @@ ASSETS = (
         "environment": "CORPORATE",
         "criticality": "MEDIUM",
         "department": "finance",
+        "compromised": "Yes",
     },
     {
         "key": "employee-laptop-02",
@@ -359,6 +362,20 @@ REMEDIATION_TEMPLATES = (
     },
 )
 
+
+# Clearly synthetic vulnerability catalogue used only to make a newly
+# provisioned organization demonstrable before its own scanner has run.
+# These identifiers are NOT real CVEs and must never be treated as advisories.
+DEMO_VULNERABILITY_TEMPLATES = (
+    {"key": "demo-001", "title": "Demo: Remote code execution exposure", "description": "Synthetic demonstration finding for an outdated internet-facing service.", "cvss": 9.8, "severity": "CRITICAL"},
+    {"key": "demo-002", "title": "Demo: Privilege escalation weakness", "description": "Synthetic demonstration finding for excessive local privileges.", "cvss": 8.8, "severity": "HIGH"},
+    {"key": "demo-003", "title": "Demo: SQL injection risk", "description": "Synthetic demonstration finding for unsafe query construction.", "cvss": 9.1, "severity": "CRITICAL"},
+    {"key": "demo-004", "title": "Demo: Weak authentication policy", "description": "Synthetic demonstration finding for insufficient authentication controls.", "cvss": 7.5, "severity": "HIGH"},
+    {"key": "demo-005", "title": "Demo: Outdated TLS configuration", "description": "Synthetic demonstration finding for weak transport security configuration.", "cvss": 6.5, "severity": "MEDIUM"},
+    {"key": "demo-006", "title": "Demo: Missing security patches", "description": "Synthetic demonstration finding for missing operating-system updates.", "cvss": 7.8, "severity": "HIGH"},
+    {"key": "demo-007", "title": "Demo: Information disclosure", "description": "Synthetic demonstration finding for verbose service responses.", "cvss": 5.3, "severity": "MEDIUM"},
+    {"key": "demo-008", "title": "Demo: Insecure default configuration", "description": "Synthetic demonstration finding for a default service configuration.", "cvss": 4.3, "severity": "LOW"},
+)
 
 # Number of risk-history snapshots per asset.
 RISK_HISTORY_SNAPSHOTS = 3

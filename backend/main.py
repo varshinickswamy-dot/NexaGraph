@@ -543,7 +543,7 @@ def add_connection(
     relationship = connection.relationship.strip().upper()
     if relationship == "CONNECTS":
         relationship = "CONNECTS_TO"
-    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC"}:
+    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC", "HOSTED_ON", "DEPENDS_ON", "PROTECTED_BY"}:
         raise HTTPException(status_code=400, detail="Unsupported network relationship type.")
     if source == target:
         raise HTTPException(status_code=400, detail="Source and target must be different assets.")
@@ -729,7 +729,7 @@ def delete_connection(
     relationship = connection.relationship.strip().upper()
     if relationship == "CONNECTS":
         relationship = "CONNECTS_TO"
-    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC"}:
+    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC", "HOSTED_ON", "DEPENDS_ON", "PROTECTED_BY"}:
         raise HTTPException(status_code=400, detail="Unsupported network relationship type.")
 
     try:

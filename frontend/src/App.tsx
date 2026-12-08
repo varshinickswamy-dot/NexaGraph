@@ -1225,7 +1225,7 @@ function App() {
                   value={connectionForm.relationship}
                   onChange={(e) => setConnectionForm({ ...connectionForm, relationship: e.target.value })}
                 >
-                  {["CONNECTS", "ACCESS", "ACCESSES", "ADMIN_ACCESS", "BACKUP", "AUTHENTICATES", "DEPENDS_ON"].map((rel) => (
+                  {["CONNECTS", "CONNECTS_TO", "ALLOWS_TRAFFIC", "HOSTED_ON", "DEPENDS_ON", "PROTECTED_BY"].map((rel) => (
                     <option key={rel}>{rel}</option>
                   ))}
                 </select>

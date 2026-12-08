@@ -46,7 +46,9 @@ const severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 
 export default function IncidentManagement() {
   const [organizationId, setOrganizationId] = useState("");
+  const [organizationRole, setOrganizationRole] = useState("");
   const [organizationLoading, setOrganizationLoading] = useState(true);
+  const [provisioningDemoData, setProvisioningDemoData] = useState(false);
 
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -128,6 +130,7 @@ export default function IncidentManagement() {
             actualOrganizationId
           );
           setOrganizationId(actualOrganizationId);
+          setOrganizationRole(String(user.role || "").toUpperCase());
         }
       } catch (err) {
         if (active) {
@@ -191,6 +194,37 @@ export default function IncidentManagement() {
 
     return () => window.clearTimeout(timer);
   }, [loadData]);
+
+  async function provisionDemoData() {
+    if (organizationRole !== "ORG_ADMIN" || provisioningDemoData) return;
+
+    const confirmed = window.confirm(
+      "Load the sample NexaGraph workspace data for this organization? This adds clearly labelled demonstration incidents, events, assets and related records. Existing records will not be overwritten or deleted."
+    );
+    if (!confirmed) return;
+
+    setProvisioningDemoData(true);
+    setError("");
+    setMessage("");
+
+    try {
+      const result = await request("/incidents/provision-demo-data", {
+        method: "POST",
+      });
+      setMessage(
+        `Demo workspace data is ready. ${result.incidents_inserted ?? 0} new sample incidents were added.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not load sample organization data."
+      );
+    } finally {
+      setProvisioningDemoData(false);
+    }
+  }
 
   async function openIncident(id: string) {
     try {
@@ -548,15 +582,33 @@ export default function IncidentManagement() {
                   <h3>No incidents recorded yet</h3>
                   <p>
                     This organization currently has no incidents matching these filters.
-                    Create an incident here or generate one from a Security Intelligence finding.
+                    Create a real incident here or generate one from a Security Intelligence finding.
                   </p>
-                  <button
-                    type="button"
-                    className="incident-primary"
-                    onClick={() => setShowCreate(true)}
-                  >
-                    Create your first incident
-                  </button>
+                  <div className="incident-actions">
+                    <button
+                      type="button"
+                      className="incident-primary"
+                      onClick={() => setShowCreate(true)}
+                    >
+                      Create your first incident
+                    </button>
+                    {organizationRole === "ORG_ADMIN" && (
+                      <button
+                        type="button"
+                        onClick={provisionDemoData}
+                        disabled={provisioningDemoData}
+                      >
+                        {provisioningDemoData
+                          ? "Loading sample data..."
+                          : "Load sample demo incidents"}
+                      </button>
+                    )}
+                  </div>
+                  {organizationRole === "ORG_ADMIN" && (
+                    <small>
+                      Sample records are synthetic and are only added when you explicitly request them.
+                    </small>
+                  )}
                 </div>
               ) : (
                 <div className="incident-table-wrap">

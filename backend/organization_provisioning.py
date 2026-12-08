@@ -24,6 +24,7 @@ from backend.demo_data_templates import (
     INCIDENT_TEMPLATES,
     REMEDIATION_TEMPLATES,
     RISK_HISTORY_SNAPSHOTS,
+    DEMO_VULNERABILITY_TEMPLATES,
 )
 
 
@@ -135,7 +136,9 @@ def _ensure_asset(
                 environment,
                 criticality,
                 owner_id,
-                department_id
+                department_id,
+                exposed,
+                compromised
             )
             VALUES (
                 :id,
@@ -148,7 +151,9 @@ def _ensure_asset(
                 :environment,
                 :criticality,
                 :owner_id,
-                :department_id
+                :department_id,
+                :exposed,
+                :compromised
             )
             ON CONFLICT (organization_id, graph_asset_id)
             DO NOTHING
@@ -164,6 +169,8 @@ def _ensure_asset(
             "environment": asset["environment"],
             "criticality": asset["criticality"],
             "owner_id": admin_user_id,
+            "exposed": asset.get("exposed", "No"),
+            "compromised": asset.get("compromised", "No"),
             "department_id": department_ids[asset["department"]],
         },
     )
@@ -262,6 +269,39 @@ def _ensure_relationship(
             ),
         },
     )
+
+
+def _ensure_demo_vulnerabilities(db: Session) -> int:
+    """Ensure a small, explicitly synthetic catalogue exists for demo tenants."""
+    inserted = 0
+    for item in DEMO_VULNERABILITY_TEMPLATES:
+        vulnerability_id = uuid5(
+            NAMESPACE_URL,
+            f"nexagraph:global-demo-vulnerability:{item['key']}",
+        )
+        result = db.execute(
+            text("""
+                INSERT INTO vulnerabilities (
+                    id, cve_id, title, description,
+                    cvss_score, severity, source
+                )
+                VALUES (
+                    :id, :cve_id, :title, :description,
+                    :cvss_score, :severity, 'NEXAGRAPH_DEMO'
+                )
+                ON CONFLICT (cve_id) DO NOTHING
+            """),
+            {
+                "id": vulnerability_id,
+                "cve_id": f"NG-DEMO-{item['key'].split('-')[-1]}",
+                "title": item["title"],
+                "description": item["description"],
+                "cvss_score": item["cvss"],
+                "severity": item["severity"],
+            },
+        )
+        inserted += result.rowcount or 0
+    return inserted
 
 
 def _ensure_vulnerability_mappings(
@@ -744,6 +784,11 @@ def provision_organization_demo_data(
             relationship,
         )
 
+    # Ensure the dashboard has vulnerability data even before a tenant's
+    # first real scanner import. These catalogue entries are clearly marked
+    # NEXAGRAPH_DEMO and use NG-DEMO identifiers, never real CVE identifiers.
+    demo_vulnerabilities = _ensure_demo_vulnerabilities(db)
+
     # Vulnerabilities
     vulnerability_mappings = _ensure_vulnerability_mappings(
         db,
@@ -788,6 +833,7 @@ def provision_organization_demo_data(
         "departments": len(department_ids),
         "assets": len(asset_ids),
         "relationships": len(NETWORK_RELATIONSHIPS),
+        "demo_vulnerabilities_inserted": demo_vulnerabilities,
         "vulnerability_mappings_inserted": vulnerability_mappings,
         "security_events_inserted": security_events,
         "incidents_inserted": incidents,

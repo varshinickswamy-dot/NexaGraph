@@ -4,9 +4,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-from backend.database import engine
+from backend.database import engine, get_db
 from backend.auth_routes import get_current_user, require_roles
+from backend.organization_provisioning import provision_organization_demo_data
 
 router = APIRouter(prefix="/incidents", tags=["Incident Management"])
 
@@ -173,6 +175,45 @@ def incident_summary(
         "total": sum(row["count"] for row in rows),
         "breakdown": [serialize(row) for row in rows],
     }
+
+
+@router.post("/provision-demo-data")
+def provision_incident_demo_data(
+    current_user: dict = Depends(require_roles("ORG_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """
+    Idempotently provision sample workspace records for an existing organization.
+    Only an organization administrator may request this operation.
+    Existing records are not overwritten or deleted.
+    """
+    organization_id = current_user.get("organization_id")
+    if not organization_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is not linked to an organization.",
+        )
+
+    # get_current_user performs read queries using this same session.
+    # End that read transaction before opening the provisioning transaction.
+    db.rollback()
+
+    try:
+        with db.begin():
+            result = provision_organization_demo_data(
+                db=db,
+                organization_id=organization_id,
+                admin_user_id=current_user["id"],
+            )
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Organization demo data could not be provisioned.",
+        ) from exc
 
 
 @router.get("/{incident_id}")

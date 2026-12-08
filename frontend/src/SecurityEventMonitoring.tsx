@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import "./SecurityEventMonitoring.css";
-
-const API =
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+import { authenticatedFetch } from "./api";
 
 type SecurityEvent = {
   id: string;
@@ -70,13 +68,11 @@ export default function SecurityEventMonitoring() {
   });
 
   async function request(path: string, options: RequestInit = {}) {
-    const response = await fetch(`${API}${path}`, {
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    });
+    const headers = new Headers(options.headers);
+    if (options.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const response = await authenticatedFetch(path, { ...options, headers });
 
     const data = await response.json().catch(() => ({}));
 

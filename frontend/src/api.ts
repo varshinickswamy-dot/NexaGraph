@@ -5,7 +5,7 @@
 export const API_BASE_URL =
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  "http://127.0.0.1:8000";
+  "https://nexagraph-api.onrender.com";
 
 const AUTH_TOKEN_KEY = "nexagraph-access-token";
 
@@ -26,8 +26,14 @@ export async function authenticatedFetch(
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  return fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  try {
+    return await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new Error(
+      `Cannot reach the NexaGraph API at ${API_BASE_URL}. Check the Render service status, frontend API URL, and FRONTEND_ORIGINS CORS setting.`
+    );
+  }
 }

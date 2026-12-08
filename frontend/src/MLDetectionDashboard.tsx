@@ -4,7 +4,7 @@ import "./MLDetectionDashboard.css";
 const API_URL =
   import.meta.env.VITE_API_URL ||
   import.meta.env.VITE_API_BASE_URL ||
-  "http://127.0.0.1:8000";
+  "https://nexagraph-api.onrender.com";
 
 const TOKEN_KEY = "nexagraph-access-token";
 

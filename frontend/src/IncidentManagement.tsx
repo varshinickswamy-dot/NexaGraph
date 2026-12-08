@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import "./IncidentManagement.css";
-
-const API =
-  import.meta.env.VITE_API_URL ||
-  import.meta.env.VITE_API_BASE_URL ||
-  "https://nexagraph-api.onrender.com";
-
-const AUTH_TOKEN_KEY = "nexagraph-access-token";
+import { authenticatedFetch } from "./api";
 
 type Incident = {
   id: string;
@@ -51,9 +45,10 @@ const statuses = [
 const severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 
 export default function IncidentManagement() {
-  const [organizationId, setOrganizationId] = useState(
-    () => localStorage.getItem("nexagraph-organization-id") || ""
-  );
+  const [organizationId, setOrganizationId] = useState("");
+  const [organizationRole, setOrganizationRole] = useState("");
+  const [organizationLoading, setOrganizationLoading] = useState(true);
+  const [provisioningDemoData, setProvisioningDemoData] = useState(false);
 
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -81,28 +76,11 @@ export default function IncidentManagement() {
     options: RequestInit = {}
   ) => {
     const headers = new Headers(options.headers);
-    const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
-
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
-    }
-
     if (options.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
 
-    let response: Response;
-    try {
-      response = await fetch(`${API}${path}`, {
-        ...options,
-        headers,
-      });
-    } catch {
-      throw new Error(
-        `Cannot reach the NexaGraph API at ${API}. Check the backend URL, Render service status, and CORS allowed origins.`
-      );
-    }
-
+    const response = await authenticatedFetch(path, { ...options, headers });
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
@@ -115,6 +93,64 @@ export default function IncidentManagement() {
 
     return data;
   };
+
+  // Always resolve tenant scope from the authenticated PostgreSQL user record.
+  // Do not trust a manually typed or stale organization UUID from localStorage.
+  useEffect(() => {
+    let active = true;
+
+    async function loadOrganization() {
+      setOrganizationLoading(true);
+      setError("");
+
+      try {
+        const response = await authenticatedFetch("/auth/me");
+        const payload = await response.json().catch(() => ({}));
+        const user = payload.user ?? payload;
+
+        if (!response.ok || !user.id || !user.email) {
+          throw new Error(
+            typeof payload.detail === "string"
+              ? payload.detail
+              : "Your login session is invalid. Please sign in again."
+          );
+        }
+
+        if (!user.organization_id) {
+          localStorage.removeItem("nexagraph-organization-id");
+          throw new Error(
+            "Your account is not linked to an organization. Ask your organization administrator to assign one."
+          );
+        }
+
+        if (active) {
+          const actualOrganizationId = String(user.organization_id);
+          localStorage.setItem(
+            "nexagraph-organization-id",
+            actualOrganizationId
+          );
+          setOrganizationId(actualOrganizationId);
+          setOrganizationRole(String(user.role || "").toUpperCase());
+        }
+      } catch (err) {
+        if (active) {
+          setOrganizationId("");
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to identify your organization."
+          );
+        }
+      } finally {
+        if (active) setOrganizationLoading(false);
+      }
+    }
+
+    void loadOrganization();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadData = useCallback(async () => {
     if (!organizationId.trim()) return;
@@ -158,6 +194,37 @@ export default function IncidentManagement() {
 
     return () => window.clearTimeout(timer);
   }, [loadData]);
+
+  async function provisionDemoData() {
+    if (organizationRole !== "ORG_ADMIN" || provisioningDemoData) return;
+
+    const confirmed = window.confirm(
+      "Load the sample NexaGraph workspace data for this organization? This adds clearly labelled demonstration incidents, events, assets and related records. Existing records will not be overwritten or deleted."
+    );
+    if (!confirmed) return;
+
+    setProvisioningDemoData(true);
+    setError("");
+    setMessage("");
+
+    try {
+      const result = await request("/incidents/provision-demo-data", {
+        method: "POST",
+      });
+      setMessage(
+        `Demo workspace data is ready. ${result.incidents_inserted ?? 0} new sample incidents were added.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not load sample organization data."
+      );
+    } finally {
+      setProvisioningDemoData(false);
+    }
+  }
 
   async function openIncident(id: string) {
     try {
@@ -337,15 +404,6 @@ export default function IncidentManagement() {
   ].filter((item) => item.at && !Number.isNaN(new Date(item.at).getTime()))
     .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()) : [];
 
-  function saveOrganization() {
-    localStorage.setItem(
-      "nexagraph-organization-id",
-      organizationId.trim()
-    );
-    setMessage("Organization ID saved.");
-    loadData();
-  }
-
   return (
     <section className="incident-module">
       <div className="incident-heading">
@@ -365,14 +423,17 @@ export default function IncidentManagement() {
       </div>
 
       <div className="incident-org">
-        <label htmlFor="incident-org-id">Organization ID</label>
+        <label htmlFor="incident-org-id">Organization ID (automatically detected)</label>
         <input
           id="incident-org-id"
-          value={organizationId}
-          onChange={(e) => setOrganizationId(e.target.value)}
-          placeholder="Enter your PostgreSQL organization UUID"
+          value={organizationLoading ? "Loading your organization..." : organizationId}
+          readOnly
+          aria-describedby="incident-org-help"
+          placeholder="No organization assigned to this account"
         />
-        <button onClick={saveOrganization}>Connect</button>
+        <small id="incident-org-help">
+          This is taken from the organization linked to your signed-in account. It cannot be changed here.
+        </small>
       </div>
 
       {error && (
@@ -517,9 +578,41 @@ export default function IncidentManagement() {
               {loading ? (
                 <p className="incident-empty">Loading incidents...</p>
               ) : incidents.length === 0 ? (
-                <p className="incident-empty">
-                  No incidents found for these filters.
-                </p>
+                <div className="incident-empty">
+                  <h3>No incidents recorded yet</h3>
+                  <p>
+                    This organization currently has no incidents matching these filters.
+                    Create a real incident here or generate one from a Security Intelligence finding.
+                  </p>
+                  <div className="incident-actions">
+                    <button
+                      type="button"
+                      className="incident-primary"
+                      onClick={() => setShowCreate(true)}
+                    >
+                      Create your first incident
+                    </button>
+                    {organizationRole === "ORG_ADMIN" &&
+                      !statusFilter &&
+                      !severityFilter &&
+                      !search.trim() && (
+                      <button
+                        type="button"
+                        onClick={provisionDemoData}
+                        disabled={provisioningDemoData}
+                      >
+                        {provisioningDemoData
+                          ? "Loading sample data..."
+                          : "Load sample demo incidents"}
+                      </button>
+                    )}
+                  </div>
+                  {organizationRole === "ORG_ADMIN" && (
+                    <small>
+                      Sample records are synthetic and are only added when you explicitly request them.
+                    </small>
+                  )}
+                </div>
               ) : (
                 <div className="incident-table-wrap">
                   <table className="incident-table">

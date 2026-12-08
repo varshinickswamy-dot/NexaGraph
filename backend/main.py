@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from neo4j import GraphDatabase
 from pydantic import BaseModel, Field
 from backend.database import check_database_connection, engine
+from backend.organization_provisioning import provision_organization_demo_data
 
 load_dotenv()
 
@@ -379,28 +380,45 @@ def get_graph(current_user: dict = Depends(get_current_user)):
         if not organization_id and current_user.get("role") != "SUPER_ADMIN":
             raise HTTPException(status_code=403, detail="Your account is not assigned to an organization.")
 
+        # Older tenants created before organization demo provisioning was
+        # introduced may have no assets at all. Bootstrap only those truly
+        # empty organizations, using an active ORG_ADMIN from that same tenant.
+        # The provisioner is deterministic and idempotent; existing user data
+        # is never replaced.
+        if organization_id:
+            with engine.connect() as connection:
+                asset_count = connection.execute(
+                    text("""
+                        SELECT COUNT(*)
+                        FROM assets_metadata
+                        WHERE organization_id = :org
+                    """),
+                    {"org": organization_id},
+                ).scalar_one()
+
+            if int(asset_count or 0) == 0:
+                with engine.begin() as connection:
+                    tenant_admin = connection.execute(
+                        text("""
+                            SELECT u.id
+                            FROM users u
+                            JOIN roles r ON r.id = u.role_id
+                            WHERE u.organization_id = :org
+                              AND u.is_active = TRUE
+                              AND r.name = 'ORG_ADMIN'
+                            ORDER BY u.created_at, u.id
+                            LIMIT 1
+                        """),
+                        {"org": organization_id},
+                    ).scalar_one_or_none()
+                    if tenant_admin:
+                        provision_organization_demo_data(
+                            db=connection,
+                            organization_id=organization_id,
+                            admin_user_id=tenant_admin,
+                        )
+
         graph = graph_data(organization_id)
-
-        # PostgreSQL is the source of truth for enterprise assets and
-        # relationships. If the organization's Neo4j projection is empty,
-        # repair that projection from the existing synchronization services.
-        # This is scoped to the authenticated organization and only runs on
-        # an empty graph, so normal graph reads stay unchanged.
-        if driver is not None and not graph.get("nodes"):
-            try:
-                from backend.sync_assets import synchronize_assets
-                from backend.sync_network_relationships import synchronize_network_relationships
-
-                asset_sync = synchronize_assets(organization_id)
-                if asset_sync.get("synchronized", 0):
-                    synchronize_network_relationships(organization_id)
-                    graph = graph_data(organization_id)
-            except Exception:
-                logger.exception(
-                    "Automatic graph synchronization failed for organization %s",
-                    organization_id or "ALL",
-                )
-
         return graph
     except HTTPException:
         raise

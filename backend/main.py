@@ -116,10 +116,27 @@ def ensure_fallback_graph():
         GRAPH_STATE.update(load_fallback_graph())
 
 
+def ensure_attack_graph_schema():
+    """Apply the small additive schema change required by persistent graph state."""
+    with engine.begin() as connection:
+        connection.execute(text("""
+            ALTER TABLE assets_metadata
+            ADD COLUMN IF NOT EXISTS exposed VARCHAR(3) NOT NULL DEFAULT 'No'
+        """))
+        connection.execute(text("""
+            ALTER TABLE assets_metadata
+            ADD COLUMN IF NOT EXISTS compromised VARCHAR(3) NOT NULL DEFAULT 'No'
+        """))
+
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global driver
 
+    # Keep the deployed database compatible with the graph API without
+    # requiring a manual Render shell command after deployment.
+    ensure_attack_graph_schema()
     driver = None
     if all([NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD]):
         candidate_driver = None

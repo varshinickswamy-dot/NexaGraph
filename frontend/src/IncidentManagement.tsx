@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import "./IncidentManagement.css";
 
 const API =
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+  import.meta.env.VITE_API_URL ||
+  import.meta.env.VITE_API_BASE_URL ||
+  "https://nexagraph-api.onrender.com";
+
+const AUTH_TOKEN_KEY = "nexagraph-access-token";
 
 type Incident = {
   id: string;
@@ -76,13 +80,28 @@ export default function IncidentManagement() {
     path: string,
     options: RequestInit = {}
   ) => {
-    const response = await fetch(`${API}${path}`, {
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    });
+    const headers = new Headers(options.headers);
+    const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
+
+    if (token) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+
+    if (options.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${API}${path}`, {
+        ...options,
+        headers,
+      });
+    } catch {
+      throw new Error(
+        `Cannot reach the NexaGraph API at ${API}. Check the backend URL, Render service status, and CORS allowed origins.`
+      );
+    }
 
     const data = await response.json().catch(() => ({}));
 

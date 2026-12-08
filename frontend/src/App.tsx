@@ -36,6 +36,7 @@ type NodeData = {
   exposed: string;
   compromised: string;
   environment?: string;
+  is_demo?: boolean;
 };
 
 type EdgeData = {
@@ -938,6 +939,8 @@ function App() {
     }
   }
 
+  const demoAssetCount = graph?.nodes.filter((node) => node.is_demo === true).length ?? 0;
+
   const criticalCount =
     graph?.nodes.filter(
       (node) => node.criticality.toLowerCase() === "critical"
@@ -1045,6 +1048,7 @@ function App() {
           <div className="stat-card">
             <span>Assets</span>
             <strong>{graph?.nodes.length ?? 0}</strong>
+            <small>{demoAssetCount} demo · {Math.max(0, (graph?.nodes.length ?? 0) - demoAssetCount)} added by your team</small>
           </div>
           <div className="stat-card">
             <span>Connections</span>
@@ -1221,7 +1225,7 @@ function App() {
                   value={connectionForm.relationship}
                   onChange={(e) => setConnectionForm({ ...connectionForm, relationship: e.target.value })}
                 >
-                  {["CONNECTS", "ACCESS", "ACCESSES", "ADMIN_ACCESS", "BACKUP", "AUTHENTICATES", "DEPENDS_ON"].map((rel) => (
+                  {["CONNECTS", "CONNECTS_TO", "ALLOWS_TRAFFIC", "HOSTED_ON", "DEPENDS_ON", "PROTECTED_BY"].map((rel) => (
                     <option key={rel}>{rel}</option>
                   ))}
                 </select>

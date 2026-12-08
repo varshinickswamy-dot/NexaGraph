@@ -50,6 +50,18 @@
   min-width: 240px;
 }
 
+.incident-org input[readonly] {
+  cursor: default;
+  opacity: 0.9;
+}
+
+.incident-org small {
+  flex-basis: 100%;
+  color: var(--nx-muted, #aab5c8);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .incident-module input,
 .incident-module select,
 .incident-module textarea {
@@ -318,6 +330,8 @@
 
 .incident-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
 }
 

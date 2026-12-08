@@ -168,13 +168,21 @@ function App() {
       if (!savedToken) { if (active) setAuthChecking(false); return; }
       try {
         const response = await fetch(`${API_URL}/auth/me`, { headers: { Authorization: `Bearer ${savedToken}` } });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || !result.id || !result.email) throw new Error("Session is invalid");
+        const payload = await response.json().catch(() => ({}));
+        // /auth/me returns { success: true, user: {...} }.
+        // Accept the direct user shape as a backwards-compatible fallback.
+        const currentUser = payload.user ?? payload;
+        if (!response.ok || !currentUser.id || !currentUser.email) {
+          throw new Error("Session is invalid");
+        }
         if (active) {
           setAccessToken(savedToken);
-          setAuthUser(result as AuthUser);
-          if (result.organization_id) {
-            window.localStorage.setItem("nexagraph-organization-id", result.organization_id);
+          setAuthUser(currentUser as AuthUser);
+          if (currentUser.organization_id) {
+            window.localStorage.setItem(
+              "nexagraph-organization-id",
+              currentUser.organization_id
+            );
           } else {
             window.localStorage.removeItem("nexagraph-organization-id");
           }

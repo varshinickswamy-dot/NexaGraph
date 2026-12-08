@@ -23,7 +23,9 @@ FETCH_ASSETS_QUERY = text("""
         ip_address::text AS ip_address,
         operating_system,
         environment,
-        criticality
+        criticality,
+        exposed,
+        compromised
     FROM assets_metadata
     WHERE (
         CAST(:organization_id AS UUID) IS NULL
@@ -83,6 +85,8 @@ def prepare_asset_records(assets):
             "operating_system": asset["operating_system"],
             "environment": asset["environment"],
             "criticality": criticality,
+            "exposed": asset.get("exposed") or "No",
+            "compromised": asset.get("compromised") or "No",
         })
 
     return prepared
@@ -131,8 +135,8 @@ def synchronize_assets(organization_id=None):
             a.operating_system = asset.operating_system,
             a.environment = asset.environment,
             a.criticality = asset.criticality,
-            a.exposed = coalesce(a.exposed, 'No'),
-            a.compromised = coalesce(a.compromised, 'No'),
+            a.exposed = asset.exposed,
+            a.compromised = asset.compromised,
             a.last_synchronized = datetime()
 
         RETURN count(a) AS synchronized

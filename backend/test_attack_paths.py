@@ -8,6 +8,7 @@ server, although the project's Python dependencies must be installed.
 """
 
 from main import analyze_graph_snapshot
+from backend.demo_data_templates import ASSETS, NETWORK_RELATIONSHIPS, DEMO_VULNERABILITY_TEMPLATES
 
 
 def asset(
@@ -139,3 +140,43 @@ def test_results_include_scoring_explanation_and_path_cap_metadata():
 
     assert result["max_paths_reached"] is False
     assert "not a probability" in result["scoring_note"].lower()
+
+
+def test_default_organization_demo_graph_contains_attack_paths():
+    """New organization demo topology should produce a useful attack-path view."""
+    nodes = [
+        {
+            "id": item["key"],
+            "name": item["name"],
+            "type": item["type"],
+            "ip": item["ip"],
+            "criticality": item["criticality"].title(),
+            "exposed": item.get("exposed", "No"),
+            "compromised": item.get("compromised", "No"),
+        }
+        for item in ASSETS
+    ]
+    edges = [
+        {
+            "source": source,
+            "target": target,
+            "relationship": relationship,
+            "protocol": "TCP",
+        }
+        for source, target, relationship, _direction, _port in NETWORK_RELATIONSHIPS
+    ]
+
+    result = analyze_graph_snapshot(nodes, edges)
+
+    assert result["total_paths"] > 0
+    assert any(
+        path["path"][0]["exposed"] == "Yes"
+        and path["path"][-1]["criticality"].lower() == "critical"
+        for path in result["paths"]
+    )
+
+
+def test_demo_vulnerability_catalogue_is_clearly_synthetic():
+    assert len(DEMO_VULNERABILITY_TEMPLATES) >= 5
+    assert all(item["key"].startswith("demo-") for item in DEMO_VULNERABILITY_TEMPLATES)
+    assert all(item["cvss"] <= 10 for item in DEMO_VULNERABILITY_TEMPLATES)

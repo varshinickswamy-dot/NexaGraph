@@ -465,6 +465,93 @@ def add_asset(
         raise HTTPException(status_code=503, detail="Failed to save asset to the organization database.") from exc
 
 
+@app.post("/connections", status_code=201)
+def add_connection(
+    connection: ConnectionInput,
+    current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST")),
+):
+    organization_id = current_user.get("organization_id")
+    if not organization_id:
+        raise HTTPException(status_code=403, detail="An organization must be assigned before adding connections.")
+
+    source = connection.source.strip()
+    target = connection.target.strip()
+    relationship = connection.relationship.strip().upper()
+    if relationship == "CONNECTS":
+        relationship = "CONNECTS_TO"
+    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC"}:
+        raise HTTPException(status_code=400, detail="Unsupported network relationship type.")
+    if source == target:
+        raise HTTPException(status_code=400, detail="Source and target must be different assets.")
+
+    try:
+        with engine.begin() as db:
+            endpoints = db.execute(
+                text("""
+                    SELECT id, graph_asset_id
+                    FROM assets_metadata
+                    WHERE organization_id = :org
+                      AND graph_asset_id IN (:source, :target)
+                """),
+                {"org": organization_id, "source": source, "target": target},
+            ).mappings().all()
+            endpoint_ids = {row["graph_asset_id"]: row["id"] for row in endpoints}
+            if source not in endpoint_ids or target not in endpoint_ids:
+                raise HTTPException(status_code=404, detail="Source or target asset was not found in this organization.")
+
+            existing = db.execute(
+                text("""
+                    SELECT id
+                    FROM asset_network_relationships
+                    WHERE organization_id = :org
+                      AND source_asset_id = :source_id
+                      AND target_asset_id = :target_id
+                      AND relationship_type = :relationship
+                      AND status = 'ACTIVE'
+                    LIMIT 1
+                """),
+                {
+                    "org": organization_id,
+                    "source_id": endpoint_ids[source],
+                    "target_id": endpoint_ids[target],
+                    "relationship": relationship,
+                },
+            ).first()
+            if existing:
+                return {"message": "Connection already exists.", "graph": graph_data(organization_id)}
+
+            db.execute(
+                text("""
+                    INSERT INTO asset_network_relationships (
+                        organization_id, source_asset_id, target_asset_id,
+                        relationship_type, protocol, direction, status, description
+                    )
+                    VALUES (
+                        :org, :source_id, :target_id,
+                        :relationship, :protocol, 'OUTBOUND', 'ACTIVE',
+                        'Created from the NexaGraph Enterprise Attack Graph.'
+                    )
+                """),
+                {
+                    "org": organization_id,
+                    "source_id": endpoint_ids[source],
+                    "target_id": endpoint_ids[target],
+                    "relationship": relationship,
+                    "protocol": connection.protocol.strip().upper(),
+                },
+            )
+
+        record_audit_event(
+            current_user, "NETWORK_CONNECTION_CREATED", "NETWORK_CONNECTION",
+            f"{source}->{target}", {"relationship": relationship, "protocol": connection.protocol.strip()},
+        )
+        return {"message": "Connection added successfully.", "graph": graph_data(organization_id)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to persist network connection in PostgreSQL.")
+        raise HTTPException(status_code=503, detail="Failed to save connection to the organization database.") from exc
+
 
 # Update an existing asset
 @app.put("/assets/{asset_id}")

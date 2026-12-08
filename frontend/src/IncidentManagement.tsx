@@ -63,6 +63,7 @@ export default function IncidentManagement() {
   const [message, setMessage] = useState("");
 
   const [showCreate, setShowCreate] = useState(false);
+  const [creatingIncident, setCreatingIncident] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [severity, setSeverity] = useState("MEDIUM");
@@ -244,27 +245,54 @@ export default function IncidentManagement() {
   async function createIncident(e: React.FormEvent) {
     e.preventDefault();
 
+    const normalizedTitle = title.trim();
+    if (creatingIncident) return;
+
+    if (!organizationId.trim()) {
+      setError("Your account is not linked to an organization. Sign in again or contact your organization administrator.");
+      return;
+    }
+
+    if (!["SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"].includes(organizationRole)) {
+      setError("Your account does not have permission to create incidents. Ask an organization administrator for the Security Analyst or Organization Admin role.");
+      return;
+    }
+
+    if (normalizedTitle.length < 3) {
+      setError("Incident title must contain at least 3 characters.");
+      return;
+    }
+
+    setCreatingIncident(true);
+    setError("");
+    setMessage("");
+
     try {
-      await request("/incidents", {
+      const created = await request("/incidents", {
         method: "POST",
         body: JSON.stringify({
           organization_id: organizationId.trim(),
-          title,
-          description,
+          title: normalizedTitle,
+          description: description.trim() || null,
           severity,
         }),
       });
 
-      setMessage("Incident created successfully.");
+      setMessage(
+        `Incident created successfully. Reference: ${created.id || "saved"}`
+      );
       setTitle("");
       setDescription("");
       setSeverity("MEDIUM");
       setShowCreate(false);
+      setSelected(created);
       await loadData();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Incident creation failed."
+        err instanceof Error ? err.message : "Incident creation failed. Check your login role and Render API logs."
       );
+    } finally {
+      setCreatingIncident(false);
     }
   }
 
@@ -416,7 +444,8 @@ export default function IncidentManagement() {
         <button
           className="incident-primary"
           onClick={() => setShowCreate(!showCreate)}
-          disabled={!organizationId.trim()}
+          disabled={organizationLoading || !organizationId.trim() || !["SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"].includes(organizationRole)}
+          title={!["SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"].includes(organizationRole) ? "Requires Organization Admin or Security Analyst role" : undefined}
         >
           + Create Incident
         </button>
@@ -527,8 +556,12 @@ export default function IncidentManagement() {
               </label>
 
               <div className="incident-actions">
-                <button type="submit" className="incident-primary">
-                  Create Incident
+                <button
+                  type="submit"
+                  className="incident-primary"
+                  disabled={creatingIncident || organizationLoading}
+                >
+                  {creatingIncident ? "Creating incident..." : "Create Incident"}
                 </button>
                 <button
                   type="button"
@@ -589,6 +622,7 @@ export default function IncidentManagement() {
                       type="button"
                       className="incident-primary"
                       onClick={() => setShowCreate(true)}
+                      disabled={!["SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"].includes(organizationRole)}
                     >
                       Create your first incident
                     </button>

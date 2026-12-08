@@ -1,8 +1,6 @@
 import { useCallback, useState } from "react";
 import "./SecurityIntelligence.css";
-
-const API =
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+import { authenticatedFetch } from "./api";
 
 type Finding = {
   title: string;
@@ -69,8 +67,8 @@ export default function SecurityIntelligence() {
         hours,
       });
 
-      const response = await fetch(
-        `${API}/security-intelligence/analyze?${params.toString()}`
+      const response = await authenticatedFetch(
+        `/security-intelligence/analyze?${params.toString()}`
       );
 
       const data = await response.json().catch(() => ({}));
@@ -127,7 +125,7 @@ export default function SecurityIntelligence() {
     setError("");
 
     try {
-      const response = await fetch(`${API}/incidents`, {
+      const response = await authenticatedFetch("/incidents", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -213,19 +213,7 @@ export default function SecurityIntelligence() {
   // ORGANIZATION CONNECTION
   // ==========================================
 
-  function saveOrganization() {
-    if (!organizationId.trim()) {
-      setError("Please enter an organization UUID.");
-      return;
-    }
 
-    localStorage.setItem(
-      "nexagraph-organization-id",
-      organizationId.trim()
-    );
-
-    runAnalysis();
-  }
 
   // ==========================================
   // FILTER FINDINGS
@@ -615,7 +603,7 @@ export default function SecurityIntelligence() {
 
       {!analysis && !loading && !error && (
         <div className="si-empty">
-          Connect an organization and run security analysis.
+          Your organization is loaded from your signed-in account. Run security analysis to inspect recorded events.
         </div>
       )}
 

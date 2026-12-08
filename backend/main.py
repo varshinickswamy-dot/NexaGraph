@@ -338,6 +338,7 @@ def graph_data(organization_id: str | None = None):
             "compromised": asset["compromised"] or "No",
             "environment": asset["environment"] or "Unknown",
             "organization_id": org_id,
+            "is_demo": graph_asset_id.startswith(f"NG-{org_id.replace('-', '')[:8]}-"),
         })
 
     edges = []
@@ -370,11 +371,11 @@ def home():
 def health():
     if driver is None:
         ensure_fallback_graph()
-        return {"status": "healthy", "neo4j": "fallback-local-csv"}
+        return {"status": "healthy", "neo4j": "optional-unavailable", "graph_source": "postgresql"}
 
     try:
         driver.verify_connectivity()
-        return {"status": "healthy", "neo4j": "connected"}
+        return {"status": "healthy", "neo4j": "connected", "graph_source": "postgresql"}
     except Exception as exc:
         raise HTTPException(
             status_code=503,

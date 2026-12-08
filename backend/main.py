@@ -395,297 +395,168 @@ def get_graph(current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/assets", status_code=201)
-def add_asset(asset: AssetInput, current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"))):
+def add_asset(
+    asset: AssetInput,
+    current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST")),
+):
     organization_id = current_user.get("organization_id")
     if not organization_id:
-        raise HTTPException(status_code=403, detail="An organization must be selected for asset changes.")
+        raise HTTPException(status_code=403, detail="An organization must be assigned before adding assets.")
 
     asset_id = asset.id.strip()
     if not asset_id:
-        raise HTTPException(400, "Asset ID cannot be blank.")
-
+        raise HTTPException(status_code=400, detail="Asset ID cannot be blank.")
     if asset.criticality not in ["Low", "Medium", "High", "Critical"]:
-        raise HTTPException(400, "Invalid criticality.")
-
+        raise HTTPException(status_code=400, detail="Invalid criticality.")
     if asset.exposed not in ["Yes", "No"]:
-        raise HTTPException(400, "Exposed must be Yes or No.")
-
+        raise HTTPException(status_code=400, detail="Exposed must be Yes or No.")
     if asset.compromised not in ["Yes", "No"]:
-        raise HTTPException(400, "Compromised must be Yes or No.")
+        raise HTTPException(status_code=400, detail="Compromised must be Yes or No.")
 
     try:
-        if driver is None:
-            ensure_fallback_graph()
-            if any(node["id"] == asset_id and str(node.get("organization_id")) == str(organization_id) for node in GRAPH_STATE["nodes"]):
+        with engine.begin() as connection:
+            existing = connection.execute(
+                text("""
+                    SELECT id FROM assets_metadata
+                    WHERE organization_id = :org
+                      AND graph_asset_id = :graph_asset_id
+                """),
+                {"org": organization_id, "graph_asset_id": asset_id},
+            ).first()
+            if existing:
                 raise HTTPException(status_code=409, detail=f"Asset ID '{asset_id}' already exists.")
-            GRAPH_STATE["nodes"].append({
-                "id": asset_id,
-                "name": asset.name.strip(),
-                "type": asset.type.strip(),
-                "ip": asset.ip.strip(),
-                "criticality": asset.criticality,
-                "exposed": asset.exposed,
-                "compromised": asset.compromised,
-                "organization_id": organization_id,
-            })
-            record_audit_event(current_user, "ASSET_CREATED", "ASSET", asset_id, {"criticality": asset.criticality, "type": asset.type})
-            return {"message": "Asset added successfully.", "graph": graph_data(organization_id)}
 
-        with driver.session() as session:
-            result = session.run("""
-                MATCH (existing:Asset {id: $id, organization_id: $organization_id})
-                RETURN existing
-            """, id=asset_id, organization_id=organization_id).single()
+            connection.execute(
+                text("""
+                    INSERT INTO assets_metadata (
+                        id, organization_id, graph_asset_id, asset_name,
+                        asset_type, ip_address, environment, criticality,
+                        owner_id, exposed, compromised
+                    )
+                    VALUES (
+                        :id, :org, :graph_asset_id, :name,
+                        :type, CAST(:ip AS INET), 'CUSTOM', :criticality,
+                        :owner_id, :exposed, :compromised
+                    )
+                """),
+                {
+                    "id": str(uuid4()),
+                    "org": organization_id,
+                    "graph_asset_id": asset_id,
+                    "name": asset.name.strip(),
+                    "type": asset.type.strip().upper(),
+                    "ip": asset.ip.strip(),
+                    "criticality": asset.criticality.upper(),
+                    "owner_id": current_user["id"],
+                    "exposed": asset.exposed,
+                    "compromised": asset.compromised,
+                },
+            )
 
-            if result:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Asset ID '{asset_id}' already exists.",
-                )
-
-            session.run("""
-                CREATE (a:Asset {
-                    id: $id,
-                    name: $name,
-                    type: $type,
-                    ip: $ip,
-                    criticality: $criticality,
-                    exposed: $exposed,
-                    compromised: $compromised,
-                    graph_key: $id,
-                    organization_id: $organization_id
-                })
-            """, **{
-                **asset.model_dump(),
-                "organization_id": organization_id,
-                "id": asset_id,
-                "name": asset.name.strip(),
-                "type": asset.type.strip(),
-                "ip": asset.ip.strip(),
-            })
-
-        record_audit_event(current_user, "ASSET_CREATED", "ASSET", asset_id, {"criticality": asset.criticality, "type": asset.type})
+        record_audit_event(
+            current_user, "ASSET_CREATED", "ASSET", asset_id,
+            {"criticality": asset.criticality, "type": asset.type, "exposed": asset.exposed, "compromised": asset.compromised},
+        )
         return {"message": "Asset added successfully.", "graph": graph_data(organization_id)}
-
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(503, "Failed to save asset to Neo4j.") from exc
+        logger.exception("Failed to persist asset in PostgreSQL.")
+        raise HTTPException(status_code=503, detail="Failed to save asset to the organization database.") from exc
 
-
-@app.post("/connections", status_code=201)
-def add_connection(connection: ConnectionInput, current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"))):
-    organization_id = current_user.get("organization_id")
-    if not organization_id:
-        raise HTTPException(status_code=403, detail="An organization must be selected for network changes.")
-
-    source = connection.source.strip()
-    target = connection.target.strip()
-    relationship = connection.relationship.strip().upper()
-
-    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC", "CONNECTS"}:
-        raise HTTPException(status_code=400, detail="Unsupported network relationship type.")
-
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,39}", relationship):
-        raise HTTPException(400, "Use letters, numbers and underscores for the relationship.")
-
-    if source == target:
-        raise HTTPException(400, "Source and target must be different assets.")
-
-    try:
-        if driver is None:
-            ensure_fallback_graph()
-            if not any(node["id"] == source and str(node.get("organization_id")) == str(organization_id) for node in GRAPH_STATE["nodes"]):
-                raise HTTPException(status_code=404, detail="Source or target asset was not found.")
-            if not any(node["id"] == target and str(node.get("organization_id")) == str(organization_id) for node in GRAPH_STATE["nodes"]):
-                raise HTTPException(status_code=404, detail="Source or target asset was not found.")
-
-            if any(
-                edge["source"] == source
-                and edge["target"] == target
-                and edge["relationship"] == relationship
-                and str(edge.get("organization_id")) == str(organization_id)
-                for edge in GRAPH_STATE["edges"]
-            ):
-                return {"message": "Connection already exists.", "graph": graph_data(organization_id)}
-
-            GRAPH_STATE["edges"].append({
-                "source": source,
-                "target": target,
-                "relationship": relationship,
-                "protocol": connection.protocol.strip(),
-                "organization_id": organization_id,
-            })
-            return {"message": "Connection added successfully.", "graph": graph_data(organization_id)}
-
-        with driver.session() as session:
-            result = session.run("""
-                MATCH (a:Asset)
-                WHERE coalesce(a.graph_key, a.id) = $source
-                  AND a.organization_id = $organization_id
-                MATCH (b:Asset)
-                WHERE coalesce(b.graph_key, b.id) = $target
-                  AND b.organization_id = $organization_id
-                RETURN coalesce(a.graph_key, a.id) AS source,
-                       coalesce(b.graph_key, b.id) AS target
-            """, source=source, target=target, organization_id=organization_id).single()
-
-            if not result:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Source or target asset was not found.",
-                )
-
-            session.run(f"""
-                MATCH (a:Asset)
-                WHERE coalesce(a.graph_key, a.id) = $source
-                  AND a.organization_id = $organization_id
-                MATCH (b:Asset)
-                WHERE coalesce(b.graph_key, b.id) = $target
-                  AND b.organization_id = $organization_id
-                CREATE (a)-[r:{relationship} {{
-                    protocol: $protocol
-                }}]->(b)
-            """, source=source, target=target, protocol=connection.protocol.strip(), organization_id=organization_id)
-
-        record_audit_event(current_user, "NETWORK_CONNECTION_CREATED", "NETWORK_CONNECTION", f"{source}->{target}", {"relationship": relationship, "protocol": connection.protocol.strip()})
-        return {
-            "message": "Connection added successfully.",
-            "graph": graph_data(organization_id),
-        }
-
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(503, "Failed to save connection to Neo4j.") from exc
 
 
 # Update an existing asset
 @app.put("/assets/{asset_id}")
-def update_asset(asset_id: str, asset: AssetInput, current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST"))):
+def update_asset(
+    asset_id: str,
+    asset: AssetInput,
+    current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN", "SECURITY_ANALYST")),
+):
     organization_id = current_user.get("organization_id")
     if not organization_id:
-        raise HTTPException(status_code=403, detail="An organization must be selected for asset changes.")
-
+        raise HTTPException(status_code=403, detail="An organization must be assigned before updating assets.")
     if asset.id.strip() != asset_id:
-        raise HTTPException(
-            status_code=400,
-            detail="Asset ID cannot be changed."
-        )
-
+        raise HTTPException(status_code=400, detail="Asset ID cannot be changed.")
     if asset.criticality not in ["Low", "Medium", "High", "Critical"]:
         raise HTTPException(status_code=400, detail="Invalid criticality.")
-
-    if asset.exposed not in ["Yes", "No"]:
-        raise HTTPException(status_code=400, detail="Invalid exposed value.")
-
-    if asset.compromised not in ["Yes", "No"]:
-        raise HTTPException(status_code=400, detail="Invalid compromised value.")
+    if asset.exposed not in ["Yes", "No"] or asset.compromised not in ["Yes", "No"]:
+        raise HTTPException(status_code=400, detail="Exposed and compromised must be Yes or No.")
 
     try:
-        if driver is None:
-            ensure_fallback_graph()
-            for index, node in enumerate(GRAPH_STATE["nodes"]):
-                if node["id"] == asset_id and str(node.get("organization_id")) == str(organization_id):
-                    GRAPH_STATE["nodes"][index] = {
-                        "id": asset_id,
-                        "name": asset.name.strip(),
-                        "type": asset.type.strip(),
-                        "ip": asset.ip.strip(),
-                        "criticality": asset.criticality,
-                        "exposed": asset.exposed,
-                        "compromised": asset.compromised,
-                        "organization_id": organization_id,
-                    }
-                    return {"message": "Asset updated successfully.", "graph": graph_data(organization_id)}
-            raise HTTPException(status_code=404, detail="Asset not found.")
-
-        with driver.session() as session:
-            result = session.run("""
-                MATCH (a:Asset)
-                WHERE (a.graph_key = $id OR a.id = $id)
-                  AND a.organization_id = $organization_id
-                WITH a
-                LIMIT 1
-                SET a.name = $name,
-                    a.type = $type,
-                    a.ip = $ip,
-                    a.criticality = $criticality,
-                    a.exposed = $exposed,
-                    a.compromised = $compromised
-                RETURN coalesce(a.graph_key, a.id) AS id
-            """, **asset.model_dump(), organization_id=organization_id).single()
-
+        with engine.begin() as connection:
+            result = connection.execute(
+                text("""
+                    UPDATE assets_metadata
+                    SET asset_name = :name,
+                        asset_type = :type,
+                        ip_address = CAST(:ip AS INET),
+                        criticality = :criticality,
+                        exposed = :exposed,
+                        compromised = :compromised,
+                        updated_at = NOW()
+                    WHERE organization_id = :org
+                      AND graph_asset_id = :graph_asset_id
+                    RETURNING id
+                """),
+                {
+                    "org": organization_id,
+                    "graph_asset_id": asset_id,
+                    "name": asset.name.strip(),
+                    "type": asset.type.strip().upper(),
+                    "ip": asset.ip.strip(),
+                    "criticality": asset.criticality.upper(),
+                    "exposed": asset.exposed,
+                    "compromised": asset.compromised,
+                },
+            ).first()
             if not result:
                 raise HTTPException(status_code=404, detail="Asset not found.")
 
-        record_audit_event(current_user, "ASSET_UPDATED", "ASSET", asset_id, {"criticality": asset.criticality, "exposed": asset.exposed, "compromised": asset.compromised})
-        return {
-            "message": "Asset updated successfully.",
-            "graph": graph_data(organization_id)
-        }
-
+        record_audit_event(
+            current_user, "ASSET_UPDATED", "ASSET", asset_id,
+            {"criticality": asset.criticality, "exposed": asset.exposed, "compromised": asset.compromised},
+        )
+        return {"message": "Asset updated successfully.", "graph": graph_data(organization_id)}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Failed to update asset."
-        ) from exc
+        logger.exception("Failed to update PostgreSQL asset.")
+        raise HTTPException(status_code=503, detail="Failed to update asset.") from exc
+
 
 
 # Delete an asset and its connected relationships
 @app.delete("/assets/{asset_id}")
-def delete_asset(asset_id: str, current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN"))):
+def delete_asset(
+    asset_id: str,
+    current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN")),
+):
     organization_id = current_user.get("organization_id")
     if not organization_id:
-        raise HTTPException(status_code=403, detail="An organization must be selected for asset changes.")
-
+        raise HTTPException(status_code=403, detail="An organization must be assigned before deleting assets.")
     try:
-        if driver is None:
-            ensure_fallback_graph()
-            original_length = len(GRAPH_STATE["nodes"])
-            GRAPH_STATE["nodes"] = [
-                node for node in GRAPH_STATE["nodes"]
-                if not (node["id"] == asset_id and str(node.get("organization_id")) == str(organization_id))
-            ]
-            GRAPH_STATE["edges"] = [
-                edge for edge in GRAPH_STATE["edges"]
-                if edge.get("organization_id") != organization_id
-                or (edge["source"] != asset_id and edge["target"] != asset_id)
-            ]
-            if len(GRAPH_STATE["nodes"]) == original_length:
-                raise HTTPException(status_code=404, detail="Asset not found.")
-            return {
-                "message": "Asset and its connections deleted successfully.",
-                "graph": graph_data(organization_id)
-            }
-
-        with driver.session() as session:
-            result = session.run("""
-                MATCH (a:Asset)
-                WHERE coalesce(a.graph_key, a.id) = $id
-                  AND a.organization_id = $organization_id
-                DETACH DELETE a
-                RETURN count(*) AS deleted
-            """, id=asset_id, organization_id=organization_id).single()
-
-            if not result or result["deleted"] == 0:
+        with engine.begin() as connection:
+            deleted = connection.execute(
+                text("""
+                    DELETE FROM assets_metadata
+                    WHERE organization_id = :org
+                      AND graph_asset_id = :graph_asset_id
+                    RETURNING id
+                """),
+                {"org": organization_id, "graph_asset_id": asset_id},
+            ).first()
+            if not deleted:
                 raise HTTPException(status_code=404, detail="Asset not found.")
 
         record_audit_event(current_user, "ASSET_DELETED", "ASSET", asset_id)
-        return {
-            "message": "Asset and its connections deleted successfully.",
-            "graph": graph_data(organization_id)
-        }
-
+        return {"message": "Asset and its connected relationships deleted successfully.", "graph": graph_data(organization_id)}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Failed to delete asset."
-        ) from exc
+        logger.exception("Failed to delete PostgreSQL asset.")
+        raise HTTPException(status_code=503, detail="Failed to delete asset.") from exc
+
 
 
 # Delete connections between two assets for a specified relationship type
@@ -696,78 +567,58 @@ class DeleteConnectionInput(BaseModel):
 
 
 @app.delete("/connections")
-def delete_connection(connection: DeleteConnectionInput, current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN"))):
-    import re
-
+def delete_connection(
+    connection: DeleteConnectionInput,
+    current_user: dict = Depends(require_roles("SUPER_ADMIN", "ORG_ADMIN")),
+):
     organization_id = current_user.get("organization_id")
     if not organization_id:
-        raise HTTPException(status_code=403, detail="An organization must be selected for network changes.")
+        raise HTTPException(status_code=403, detail="An organization must be assigned before deleting connections.")
 
     relationship = connection.relationship.strip().upper()
-
-    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC", "CONNECTS"}:
+    if relationship == "CONNECTS":
+        relationship = "CONNECTS_TO"
+    if relationship not in {"CONNECTS_TO", "ALLOWS_TRAFFIC"}:
         raise HTTPException(status_code=400, detail="Unsupported network relationship type.")
 
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,39}", relationship):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid relationship type."
-        )
-
     try:
-        if driver is None:
-            ensure_fallback_graph()
-            original_length = len(GRAPH_STATE["edges"])
-            GRAPH_STATE["edges"] = [
-                edge for edge in GRAPH_STATE["edges"]
-                if not (
-                    edge["source"] == connection.source
-                    and edge["target"] == connection.target
-                    and edge["relationship"] == relationship
-                    and str(edge.get("organization_id")) == str(organization_id)
-                )
-            ]
-            if len(GRAPH_STATE["edges"]) == original_length:
+        with engine.begin() as db:
+            result = db.execute(
+                text("""
+                    DELETE FROM asset_network_relationships nr
+                    USING assets_metadata source, assets_metadata target
+                    WHERE nr.organization_id = :org
+                      AND source.id = nr.source_asset_id
+                      AND target.id = nr.target_asset_id
+                      AND source.organization_id = :org
+                      AND target.organization_id = :org
+                      AND source.graph_asset_id = :source
+                      AND target.graph_asset_id = :target
+                      AND nr.relationship_type = :relationship
+                    RETURNING nr.id
+                """),
+                {
+                    "org": organization_id,
+                    "source": connection.source,
+                    "target": connection.target,
+                    "relationship": relationship,
+                },
+            ).first()
+            if not result:
                 raise HTTPException(status_code=404, detail="Connection not found.")
-            return {"message": "Connection deleted successfully.", "graph": graph_data(organization_id)}
 
-        with driver.session() as session:
-            result = session.run(f"""
-                MATCH (a:Asset)
-                WHERE coalesce(a.graph_key, a.id) = $source
-                  AND a.organization_id = $organization_id
-                MATCH (b:Asset)
-                WHERE coalesce(b.graph_key, b.id) = $target
-                  AND b.organization_id = $organization_id
-                MATCH (a)-[r:{relationship}]->(b)
-                WITH collect(r) AS relationships
-                FOREACH (rel IN relationships | DELETE rel)
-                RETURN size(relationships) AS deleted
-            """,
-                source=connection.source,
-                target=connection.target,
-                organization_id=organization_id
-            ).single()
-
-            if not result or result["deleted"] == 0:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Connection not found."
-                )
-
-        record_audit_event(current_user, "NETWORK_CONNECTION_DELETED", "NETWORK_CONNECTION", f"{connection.source}->{connection.target}", {"relationship": relationship})
-        return {
-            "message": "Connection deleted successfully.",
-            "graph": graph_data(organization_id)
-        }
-
+        record_audit_event(
+            current_user, "NETWORK_CONNECTION_DELETED", "NETWORK_CONNECTION",
+            f"{connection.source}->{connection.target}", {"relationship": relationship},
+        )
+        return {"message": "Connection deleted successfully.", "graph": graph_data(organization_id)}
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Failed to delete connection."
-        ) from exc
+        logger.exception("Failed to delete PostgreSQL network connection.")
+        raise HTTPException(status_code=503, detail="Failed to delete connection.") from exc
+
+
 
 # Shared path analysis and scoring are used by both regular analysis and
 # remediation simulation, so before/after scores stay consistent.
